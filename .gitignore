@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# venv / tooling
+.venv/
+venv/
+_venv/
+venv_*/
+_uv-cache/
+.uv-cache/
+.pytest_cache/
+.ruff_cache/
+
+# локальные секреты (значений нет, но держим конвенцию)
+.env
