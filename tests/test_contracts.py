@@ -55,6 +55,142 @@ def test_entry_point_groups():
     assert api.ENTRY_POINT_GROUP == "timmy.channels"
     assert api.INTAKE_GROUP == "timmy.intake"
     assert api.CHAT_GROUP == "timmy.chat"
+    assert api.TRACKER_GROUP == "timmy.trackers"
+
+
+def test_ticket_backend_protocol_is_runtime_checkable():
+    # `TicketBackend` — структурный Protocol: плагин реализует его без наследования.
+    assert getattr(api.TicketBackend, "_is_runtime_protocol", False)
+    assert issubclass(api.TicketBackend, object)
+
+
+def test_ticket_backend_has_all_protocol_methods():
+    # Ровно 8 методов + атрибут channel_id (состав 1-в-1 с ядром).
+    required = {
+        "capabilities",
+        "whoami",
+        "get_ticket",
+        "list_tickets",
+        "list_ticket_notes",
+        "create_ticket",
+        "update_ticket",
+        "comment_ticket",
+    }
+    assert required <= set(dir(api.TicketBackend))
+    assert "channel_id" in getattr(api.TicketBackend, "__annotations__", {})
+
+
+def test_ticket_backend_exposes_no_state_changers():
+    # Security-контракт (зеркало ядрового test_ticket_backend.py): в поверхности Protocol
+    # нет глаголов смены состояния/слияния — их намеренно не отдаём модели.
+    banned = ("transition", "close", "assign", "state_event", "merge", "accept")
+    offenders = {
+        m for m in dir(api.TicketBackend) if not m.startswith("_") and any(v in m for v in banned)
+    }
+    assert offenders == set()
+
+
+def test_ticket_backend_structural_duck_typing():
+    # Плагин реализует контракт без наследования — duck-type-совместимость с tracker-тулом.
+
+    class _FakeBackend:
+        channel_id = "jira"
+
+        def capabilities(self):
+            return api.TicketCapabilities()
+
+        def whoami(self):
+            return api.Principal(id="1", username="bot")
+
+        def get_ticket(self, tid):
+            return api.Ticket(id=tid, title="t", body="", state="open", labels=[], web_url="")
+
+        def list_tickets(self, *, refs=None, state="", limit=50):
+            return []
+
+        def list_ticket_notes(self, tid, *, limit=100):
+            return []
+
+        def create_ticket(self, *, title, body="", labels=None):
+            return api.Ticket(id="1", title=title, body=body, state="open", labels=[], web_url="")
+
+        def update_ticket(self, tid, *, title=None, body=None, labels=None):
+            return api.Ticket(
+                id=tid, title=title or "", body=body or "", state="open", labels=[], web_url=""
+            )
+
+        def comment_ticket(self, tid, body):
+            return api.Note(id=1, body=body, author="bot", system=False)
+
+    assert isinstance(_FakeBackend(), api.TicketBackend)
+    # Пустой объект контракту НЕ соответствует.
+    assert not isinstance(object(), api.TicketBackend)
+
+
+def test_ticket_dto_is_frozen_with_kernel_fields():
+    t = api.Ticket(
+        id="ABC-123",
+        title="Заголовок",
+        body="тело",
+        state="In Progress",
+        labels=["bug"],
+        web_url="https://jira.invalid/ABC-123",
+        author="alice",
+        assignees=["bob"],
+        fields={"severity": "high"},
+        created_at="2026-01-01",
+        updated_at="2026-01-02",
+    )
+    assert t.id == "ABC-123"  # id — СТРОКА (единственный ломающий DTO момент vs Issue.iid)
+    assert t.fields == {"severity": "high"}
+    names = {f.name for f in dataclasses.fields(api.Ticket)}
+    assert names == {
+        "id",
+        "title",
+        "body",
+        "state",
+        "labels",
+        "web_url",
+        "author",
+        "assignees",
+        "fields",
+        "created_at",
+        "updated_at",
+    }
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        t.title = "другое"  # type: ignore[misc]
+
+
+def test_ticket_dto_optional_defaults():
+    t = api.Ticket(id="1", title="t", body="", state="open", labels=[], web_url="")
+    assert t.author == ""
+    assert t.assignees == []
+    assert t.fields == {}
+    assert t.created_at == "" and t.updated_at == ""
+
+
+def test_ticket_capabilities_defaults_match_kernel():
+    caps = api.TicketCapabilities()
+    # Дефолт = «gitlab умеет notes/create, но не кастомных полей/связей/вложений».
+    assert caps.create is True
+    assert caps.notes is True
+    assert caps.fields is False
+    assert caps.links is False
+    assert caps.attachments is False
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        caps.create = False  # type: ignore[misc]
+
+
+def test_note_and_principal_dto():
+    note = api.Note(id=None, body="hi", author="bot", system=False)
+    assert note.id is None
+    names = {f.name for f in dataclasses.fields(api.Note)}
+    assert names == {"id", "body", "author", "system"}
+
+    principal = api.Principal(id="42", username="bot")
+    assert (principal.id, principal.username) == ("42", "bot")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        principal.username = "x"  # type: ignore[misc]
 
 
 # --- лицензионная изоляция (MIT не тянет AGPL-ядро) --------------------------

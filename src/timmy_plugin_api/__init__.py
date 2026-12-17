@@ -26,7 +26,12 @@ AGPL-линковки.
   * хелперы обратной совместимости `serve`: `serve_takes_context`, `call_channel_serve`;
   * модели задачи: `Task`, `Source`, `SourceKind`, `Requester`, `Target`, `Intent`,
     `State`, `Policy`, `TaskAttachment`;
-  * группы entry-points: `ENTRY_POINT_GROUP`, `INTAKE_GROUP`, `CHAT_GROUP`.
+  * контракты трекер-оси (write-back в трекер): `TicketBackend` (capability-интерфейс) +
+    нейтральные DTO `Ticket`, `TicketCapabilities`, `Note`, `Principal` — структурные
+    копии ядровых (`timmy.tools.ticket_backend`/`vcs_api`/`vcs_backend`), сигнатуры и поля
+    1-в-1, чтобы реализация плагина была duck-type-совместима с `tracker`-тулом ядра;
+  * группы entry-points: `ENTRY_POINT_GROUP`, `INTAKE_GROUP`, `CHAT_GROUP`,
+    `TRACKER_GROUP`.
 """
 
 from .context import ChannelLimits, PluginContext, ProfileView, StoreReader
@@ -60,23 +65,34 @@ from .protocol import (
     call_channel_serve,
     serve_takes_context,
 )
+from .ticket import (
+    TRACKER_GROUP,
+    Note,
+    Principal,
+    Ticket,
+    TicketBackend,
+    TicketCapabilities,
+)
 
 __all__ = [
     "CHAT_GROUP",
     "ENTRY_POINT_GROUP",
     "INTAKE_GROUP",
+    "TRACKER_GROUP",
     "ChannelLimits",
     "ClarifyLink",
     "GateDecision",
     "Intent",
     "IntakeCapabilities",
     "IntakeSource",
+    "Note",
     "ParsedSignal",
     "PluginChatChannel",
     "PluginContext",
     "PluginTool",
     "Policy",
     "PollingIntakeSource",
+    "Principal",
     "ProfileView",
     "PushingIntakeSource",
     "Requester",
@@ -88,6 +104,9 @@ __all__ = [
     "Target",
     "Task",
     "TaskAttachment",
+    "Ticket",
+    "TicketBackend",
+    "TicketCapabilities",
     "call_channel_serve",
     "new_task_id",
     "serve_takes_context",
