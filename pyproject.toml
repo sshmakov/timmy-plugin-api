@@ -1,0 +1,41 @@
+[project]
+name = "timmy-plugin-api"
+version = "0.0.1"
+description = "MIT-контракты плагин-каналов Timmy: единый источник истины Protocol'ов и value-моделей (без ядра)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    # pydantic — внешняя MIT-библиотека. Нужен, чтобы модели задачи были JSON-совместимы
+    # с ядровым стором (`model_dump_json`/`model_validate_json`) без AGPL-линковки.
+    "pydantic>=2.12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/timmy_plugin_api"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
+
+# Ruff: line-length=100 (кириллические докстринги/комментарии не влезают в 88) +
+# классический набор правил (ошибки/неиспользуемые импорты/порядок импортов).
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["timmy_plugin_api"]

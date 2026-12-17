@@ -1,0 +1,74 @@
+# GitLab CI для standalone-пакета timmy-plugin-api.
+#
+# Пакет — единый источник истины контрактов плагин-каналов Timmy (MIT). Импортируется
+# ОБАМИ потребителями: плагинами-каналами (MIT) и ядром timmy (AGPL). Пакет НЕ зависит
+# от ядра: единственная runtime-зависимость — pydantic (MIT).
+#
+# Этапы:
+#   lint  — статический анализ (ruff check) + гейт формата (ruff format --check);
+#   build — сборка wheel/sdist (пакет НЕ публикуется в PyPI: потребители ставят его
+#           по git-URL; артефакты dist/ сохраняем для ручной доставки/отладки);
+#   test  — установка пакета (editable) + pytest.
+#
+# ВАЖНО про раннер: общий runner этого GitLab работает на shell-экзекьюторе (см.
+# .gitlab-ci.yml ядра timmy): директива `image` игнорируется, а системного `python`
+# нужной версии на хосте нет. Поэтому python 3.12 и виртуальное окружение поднимаем
+# через standalone `uv` (тот же приём, что в CI ядра и плагина) — uv не требует ни
+# python, ни pip на хосте. Внутри venv ставим пакеты обычным `pip` (venv с --seed).
+
+stages:
+  - lint
+  - build
+  - test
+
+variables:
+  # Держим кэш внутри CI_PROJECT_DIR: на shell-раннере $HOME пуст, и дефолтный
+  # ~/.cache/uv разворачивается в /.cache/uv (Permission denied).
+  UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+
+# Общий шаг: поднять python 3.12 + venv через uv (pip внутри — через --seed).
+default:
+  cache:
+    key: "uv-py312"
+    paths:
+      - .uv-cache
+  before_script:
+    # uv уже на хосте — используем как есть, иначе ставим standalone-бинарь.
+    - command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
+    - export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    - uv --version
+    # venv на python 3.12 (uv скачает интерпретатор, если его нет); --seed даёт pip.
+    - uv venv --seed --python 3.12 "$CI_PROJECT_DIR/.venv"
+    - . "$CI_PROJECT_DIR/.venv/bin/activate"
+    - python --version
+    - python -m pip --version
+
+lint:
+  stage: lint
+  script:
+    - python -m pip install "ruff>=0.6"
+    # line-length=100 задаёт [tool.ruff] в pyproject.toml (иначе дефолт ruff=88 роняет
+    # `format --check` на уже отформатированном коде).
+    - ruff check src/
+    - ruff format --check src/
+
+build:
+  stage: build
+  script:
+    # Сборка wheel+sdist. Публикации в PyPI НЕТ: потребители (плагин, ядро) ставят
+    # пакет по git-URL. Артефакты dist/ — для ручной доставки и проверки сборки.
+    - python -m pip install "build"
+    - python -m build
+    # Быстрая проверка: wheel импортируется и не тянет ядро.
+    - python -m pip install dist/*.whl
+    - python -c "import timmy_plugin_api as a; assert a.INTAKE_GROUP=='timmy.intake'"
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week
+
+test:
+  stage: test
+  script:
+    - python -m pip install -e ".[dev]"
+    - pytest -q
