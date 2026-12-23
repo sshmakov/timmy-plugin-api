@@ -24,6 +24,7 @@ import subprocess
 import sys
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 import timmy_plugin_api as api
 
@@ -127,7 +128,7 @@ def test_ticket_backend_structural_duck_typing():
     assert not isinstance(object(), api.TicketBackend)
 
 
-def test_ticket_dto_is_frozen_with_kernel_fields():
+def test_ticket_dto_shape_matches_kernel():
     t = api.Ticket(
         id="ABC-123",
         title="Заголовок",
@@ -143,8 +144,8 @@ def test_ticket_dto_is_frozen_with_kernel_fields():
     )
     assert t.id == "ABC-123"  # id — СТРОКА (единственный ломающий DTO момент vs Issue.iid)
     assert t.fields == {"severity": "high"}
-    names = {f.name for f in dataclasses.fields(api.Ticket)}
-    assert names == {
+    # Форма — wire-контракт: набор полей pydantic-модели 1-в-1 с ядровым dataclass.
+    assert set(api.Ticket.model_fields) == {
         "id",
         "title",
         "body",
@@ -157,8 +158,6 @@ def test_ticket_dto_is_frozen_with_kernel_fields():
         "created_at",
         "updated_at",
     }
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        t.title = "другое"  # type: ignore[misc]
 
 
 def test_ticket_dto_optional_defaults():
@@ -167,6 +166,12 @@ def test_ticket_dto_optional_defaults():
     assert t.assignees == []
     assert t.fields == {}
     assert t.created_at == "" and t.updated_at == ""
+    # Явные дефолты в модели (wire-контракт): у опциональных полей есть default,
+    # у обязательных — нет.
+    for name in ("author", "assignees", "fields", "created_at", "updated_at"):
+        assert api.Ticket.model_fields[name].is_required() is False
+    for name in ("id", "title", "body", "state", "labels", "web_url"):
+        assert api.Ticket.model_fields[name].is_required() is True
 
 
 def test_ticket_capabilities_defaults_match_kernel():
@@ -177,19 +182,99 @@ def test_ticket_capabilities_defaults_match_kernel():
     assert caps.fields is False
     assert caps.links is False
     assert caps.attachments is False
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        caps.create = False  # type: ignore[misc]
 
 
 def test_note_and_principal_dto():
     note = api.Note(id=None, body="hi", author="bot", system=False)
     assert note.id is None
-    names = {f.name for f in dataclasses.fields(api.Note)}
-    assert names == {"id", "body", "author", "system"}
+    assert set(api.Note.model_fields) == {"id", "body", "author", "system"}
 
     principal = api.Principal(id="42", username="bot")
     assert (principal.id, principal.username) == ("42", "bot")
-    with pytest.raises(dataclasses.FrozenInstanceError):
+
+
+# --- трекер-DTO: wire-контракт (pydantic round-trip + extra ignore + frozen) --
+
+
+def test_ticket_dto_are_pydantic_models():
+    # Проектное решение (#2): DTO — pydantic BaseModel (единый источник контракта),
+    # а не dataclass: их нужно детерминированно (де)сериализовать на out-of-process
+    # границе (roadmap #276).
+    for model in (api.Ticket, api.TicketCapabilities, api.Note, api.Principal):
+        assert issubclass(model, BaseModel)
+
+
+def test_ticket_json_round_trip():
+    t = api.Ticket(
+        id="ABC-123",
+        title="Заголовок",
+        body="тело",
+        state="In Progress",
+        labels=["bug", "p0"],
+        web_url="https://jira.invalid/ABC-123",
+        author="alice",
+        assignees=["bob"],
+        fields={"severity": "high"},
+        created_at="2026-01-01",
+        updated_at="2026-01-02",
+    )
+    blob = t.model_dump_json()
+    restored = api.Ticket.model_validate_json(blob)
+    assert restored == t
+    # dict round-trip (тот же контракт через MCP/JSON).
+    assert api.Ticket.model_validate(t.model_dump(mode="json")) == t
+
+
+def test_note_capabilities_principal_json_round_trip():
+    note = api.Note(id=7, body="hi", author="bot", system=True)
+    assert api.Note.model_validate_json(note.model_dump_json()) == note
+    assert (
+        api.Note.model_validate({"id": None, "body": "", "author": "x", "system": False}).id is None
+    )
+
+    caps = api.TicketCapabilities(fields=True, links=True, attachments=True)
+    assert api.TicketCapabilities.model_validate_json(caps.model_dump_json()) == caps
+
+    principal = api.Principal(id="42", username="bot")
+    assert api.Principal.model_validate_json(principal.model_dump_json()) == principal
+
+
+def test_ticket_dto_extra_fields_are_ignored():
+    # Обратная совместимость через границы версий: отправитель добавил новое поле —
+    # принимающая сторона (extra="ignore") не роняет валидацию, а молча отбрасывает.
+    payload = {
+        "id": "12",
+        "title": "t",
+        "body": "",
+        "state": "open",
+        "labels": [],
+        "web_url": "",
+        "future_field": "неизвестное поле из более новой версии",
+    }
+    t = api.Ticket.model_validate(payload)
+    assert t.id == "12"
+    assert "future_field" not in t.model_dump()
+    # То же для остальных DTO.
+    assert api.Note.model_validate(
+        {"id": 1, "body": "b", "author": "a", "system": False, "x": 1}
+    ) == api.Note(id=1, body="b", author="a", system=False)
+    assert api.Principal.model_validate({"id": "1", "username": "u", "x": 1}) == api.Principal(
+        id="1", username="u"
+    )
+    assert api.TicketCapabilities.model_validate({"create": True, "zzz": 1}).create is True
+
+
+def test_ticket_dto_are_frozen():
+    # Неизменяемость DTO (семантика прежних frozen dataclass в ядре): мутация поля
+    # поднимает pydantic.ValidationError.
+    t = api.Ticket(id="1", title="t", body="", state="open", labels=[], web_url="")
+    with pytest.raises(ValidationError):
+        t.title = "другое"  # type: ignore[misc]
+    caps = api.TicketCapabilities()
+    with pytest.raises(ValidationError):
+        caps.create = False  # type: ignore[misc]
+    principal = api.Principal(id="1", username="u")
+    with pytest.raises(ValidationError):
         principal.username = "x"  # type: ignore[misc]
 
 
