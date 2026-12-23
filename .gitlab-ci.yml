@@ -20,6 +20,7 @@ stages:
   - lint
   - build
   - test
+  - mirror
 
 variables:
   # Держим кэш внутри CI_PROJECT_DIR: на shell-раннере $HOME пуст, и дефолтный
@@ -72,3 +73,45 @@ test:
   script:
     - python -m pip install -e ".[dev]"
     - pytest -q
+
+# #6: faithful push-зеркало пакета на публичный GitHub (sshmakov/timmy-plugin-api).
+# Ядро timmy пиннит пакет по git-SHA (git+https://github.com/sshmakov/timmy-plugin-api@<sha>)
+# и публичный GitHub-билд ядра клонирует ИМЕННО эту репу по этому SHA. Чтобы пин был валиден
+# на обеих сторонах, коммиты в GitLab и GitHub обязаны иметь ОДИН SHA — поэтому зеркало пушит
+# существующие refs КАК ЕСТЬ (без scrub/squash, в отличие от публикации ядра, где содержимое
+# санитизируется и SHA заведомо различаются). Источник (этот GitLab-репо) обязан быть свободен
+# от приватных литералов: чистота обеспечивается в источнике, а не вычищением на лету.
+#
+# Требуемые CI-переменные проекта (protected; на защищённом теге иначе не увидятся):
+#   GH_TOKEN      — fine-grained PAT, write ТОЛЬКО в sshmakov/timmy-plugin-api, permission
+#                   Contents: Read and write; masked+protected;
+#   GITHUB_REPO   — "team_or_owner/timmy-plugin-api" (фактически sshmakov/timmy-plugin-api);
+#                   protected БЕЗ masked (значение содержит «/», не маскируется дефолтным набором).
+#
+# Гоняем только на живых ref'ах (push в дефолтную ветку и релизный тег): в MR/schedule публичный
+# mirror не трогаем. Stage mirror идёт после test, поэтому зеркалятся только зелёные сборки.
+# Весь script — ОДИН block scalar `|` (см. предостережение про Psych/plain-scalar в CI ядра).
+mirror_github:
+  stage: mirror
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: on_success
+    - if: '$CI_COMMIT_TAG'
+      when: on_success
+    - when: never
+  variables:
+    GIT_STRATEGY: clone
+    GIT_DEPTH: "0"
+  before_script: []
+  script:
+    - |
+      set -euo pipefail
+      : "${GH_TOKEN:?mirror_github: CI-переменная GH_TOKEN не задана (fine-grained PAT, Contents Read+write, только публичный репо; masked+protected)}"
+      : "${GITHUB_REPO:?mirror_github: CI-переменная GITHUB_REPO не задана (sshmakov/timmy-plugin-api; protected)}"
+      # origin настроен раннером (GitLab, с auth). Подтягиваем ПОЛНЫЙ набор живых веток и тегов
+      # (GIT_DEPTH=0 выше снимает shallow) — запиненный SHA обязан быть достижим из ref'а.
+      git fetch --force origin "+refs/heads/*:refs/heads/*" "+refs/tags/*:refs/tags/*"
+      git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPO}.git"
+      # Faithful: коммиты НЕ пересобираются -> SHA идентичны в GitLab и GitHub.
+      git push --force github "refs/heads/*:refs/heads/*" "refs/tags/*:refs/tags/*"
+      echo "mirror_github: отзеркалено refs в ${GITHUB_REPO} (HEAD ${CI_COMMIT_SHA}, SHA идентичны)"
